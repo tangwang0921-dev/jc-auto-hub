@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>竞彩每日自动抓单看板 · Sporttery Auto Hub</title>
+  <style>
+    :root {
+      --bg: #0b1120; --card: #111827; --card2: #1e293b; --border: #263248;
+      --text: #f1f5f9; --muted: #94a3b8; --green: #10b981; --blue: #38bdf8;
+      --amber: #f59e0b; --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding-bottom: 90px; }
+    .header { position: sticky; top: 0; z-index: 20; background: rgba(11,17,32,.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; }
+    .title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(16,185,129,.16); color: var(--green); border: 1px solid rgba(16,185,129,.35); }
+    .subbar { padding: 10px 14px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); background: #0f172a; }
+    .btn { background: var(--card2); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+    .btn-primary { background: var(--green); color: #052e16; border: none; font-weight: 700; }
+    .container { max-width: 720px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    .card-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .teams { font-size: 15px; font-weight: 700; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+    .grade { font-size: 11px; padding: 2px 6px; border-radius: 6px; font-weight: 700; }
+    .grade-S { background: rgba(16,185,129,.2); color: var(--green); }
+    .grade-A { background: rgba(56,189,248,.2); color: var(--blue); }
+    .grade-B { background: rgba(245,158,11,.2); color: var(--amber); }
+    .section-label { font-size: 11px; color: var(--muted); margin: 8px 0 5px; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .opt-btn { background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 4px; text-align: center; cursor: pointer; transition: .15s; }
+    .opt-btn.active { border-color: var(--green); background: rgba(16,185,129,.18); }
+    .opt-name { font-size: 12px; font-weight: 600; }
+    .opt-sp { font-size: 13px; color: var(--blue); font-weight: 700; margin-top: 2px; }
+    .opt-prob { font-size: 10px; color: var(--muted); }
+    .parlay-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0f172a; border-top: 1px solid var(--border); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; z-index: 30; }
+    .empty { text-align: center; padding: 40px 16px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">⚽ 竞彩全自动看板 <span class="badge">GitHub Actions</span></div>
+    <button class="btn" onclick="loadLatest()">🔄 刷新数据</button>
+  </div>
+  <div class="subbar">
+    <span id="metaInfo">正在加载最新赛单...</span>
+    <span id="countInfo">0 场</span>
+  </div>
+  <div class="container" id="matchList"></div>
+
+  <div class="parlay-bar">
+    <div>
+      <div style="font-size:13px;font-weight:700;" id="parlayTitle">未选比赛（点击任意赔率加入过关）</div>
+      <div style="font-size:11px;color:var(--muted);" id="parlayDetail">支持单关 / 2串1 / 3串1 混合过关</div>
+    </div>
+    <button class="btn" onclick="clearParlay()">清空</button>
+  </div>
+
+  <script>
+    let selected = {};
+
+    async function loadLatest() {
+      const listEl = document.getElementById('matchList');
+      try {
+        const res = await fetch('./data/latest.json?t=' + Date.now());
+        if (!res.ok) throw new Error('尚未生成 data/latest.json，请先在 GitHub Actions 手动运行一次抓单任务');
+        const data = await res.json();
+        document.getElementById('metaInfo').textContent = `更新: ${data.updatedAt || data.date}`;
+        document.getElementById('countInfo').textContent = `共 ${data.count || 0} 场`;
+
+        if (!data.matches || data.matches.length === 0) {
+          listEl.innerHTML = `<div class="empty">今日暂无在售竞彩赛事或抓取受限。<br>状态: ${data.status || 'unknown'} ${data.error || ''}</div>`;
+          return;
+        }
+        renderMatches(data.matches);
+      } catch (err) {
+        document.getElementById('metaInfo').textContent = '加载失败';
+        listEl.innerHTML = `<div class="empty">⚠️ ${err.message}<br>请确认已开启 GitHub Pages 并运行过 Actions 抓单。</div>`;
+      }
+    }
+
+    function renderMatches(matches) {
+      const listEl = document.getElementById('matchList');
+      listEl.innerHTML = matches.map(m => {
+        const hadHtml = (m.had || []).map(o => optHtml(m, o)).join('');
+        const hhadHtml = (m.hhad || []).map(o => optHtml(m, o)).join('');
+        const ttgHtml = (m.ttg || []).slice(0, 8).map(o => optHtml(m, o)).join('');
+        return `
+          <div class="card">
+            <div class="card-top">
+              <span>${m.id} · ${m.league} ${m.single ? '🔥单关' : ''}</span>
+              <span>${m.time}</span>
+            </div>
+            <div class="teams">
+              <span>${m.home} vs ${m.away}</span>
+              <span class="grade grade-${m.grade}">${m.grade}级稳妥</span>
+            </div>
+            ${hadHtml ? `<div class="section-label">胜平负</div><div class="grid">${hadHtml}</div>` : ''}
+            ${hhadHtml ? `<div class="section-label">让球 (${m.goalLine})</div><div class="grid">${hhadHtml}</div>` : ''}
+            ${ttgHtml ? `<div class="section-label">总进球数</div><div class="grid-4">${ttgHtml}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function optHtml(m, o) {
+      const isActive = selected[m.id] && selected[m.id].opt === o.opt;
+      return `
+        <div class="opt-btn ${isActive ? 'active' : ''}" onclick="togglePick('${m.id}','${m.home}','${m.away}','${o.opt}',${o.sp},${o.prob})">
+          <div class="opt-name">${o.opt}</div>
+          <div class="opt-sp">${o.sp.toFixed(2)}</div>
+          <div class="opt-prob">胜率 ${o.prob}%</div>
+        </div>
+      `;
+    }
+
+    function togglePick(id, home, away, opt, sp, prob) {
+      if (selected[id] && selected[id].opt === opt) {
+        delete selected[id];
+      } else {
+        selected[id] = { id, home, away, opt, sp, prob };
+      }
+      updateParlayBar();
+      loadLatest();
+    }
+
+    function clearParlay() {
+      selected = {};
+      updateParlayBar();
+      loadLatest();
+    }
+
+    function updateParlayBar() {
+      const legs = Object.values(selected);
+      const titleEl = document.getElementById('parlayTitle');
+      const detailEl = document.getElementById('parlayDetail');
+      if (legs.length === 0) {
+        titleEl.textContent = '未选比赛（点击任意赔率加入过关）';
+        detailEl.textContent = '支持单关 / 2串1 / 3串1 混合过关';
+        return;
+      }
+      const totalSp = legs.reduce((acc, x) => acc * x.sp, 1);
+      const totalProb = legs.reduce((acc, x) => acc * (x.prob / 100), 1) * 100;
+      const mode = legs.length === 1 ? '单关' : `${legs.length}串1`;
+      titleEl.textContent = `${mode} · 总赔率 ${totalSp.toFixed(2)} · 100元预计中 ${(totalSp * 100).toFixed(0)}元`;
+      detailEl.textContent = `联合估算胜率 ${totalProb.toFixed(1)}% | ` + legs.map(x => `${x.id}${x.opt}`).join(' × ');
+    }
+
+    loadLatest();
+  </script>
+</body>
+</html>
