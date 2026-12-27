@@ -1,0 +1,85 @@
+{
+  "status": "ok",
+  "source": "500.com",
+  "date": "2026-12-28",
+  "updatedAt": "2026-12-28 04:26:20 (北京时间)",
+  "count": 4,
+  "matches": [
+    {
+      "id": "周一001",
+      "league": "澳超",
+      "time": "2026-12-28 16:00",
+      "home": "悉尼FC",
+      "away": "麦克阿瑟FC",
+      "single": false,
+      "grade": "B",
+      "goalLine": "-1",
+      "bestPick": {
+        "opt": "待开盘",
+        "sp": 0,
+        "prob": 0,
+        "ev": 0
+      },
+      "had": [],
+      "hhad": [],
+      "ttg": []
+    },
+    {
+      "id": "周一002",
+      "league": "葡超",
+      "time": "2026-12-29 02:00",
+      "home": "马里迪莫",
+      "away": "布拉加",
+      "single": false,
+      "grade": "B",
+      "goalLine": "1",
+      "bestPick": {
+        "opt": "待开盘",
+        "sp": 0,
+        "prob": 0,
+        "ev": 0
+      },
+      "had": [],
+      "hhad": [],
+      "ttg": []
+    },
+    {
+      "id": "周一003",
+      "league": "葡超",
+      "time": "2026-12-29 02:45",
+      "home": "吉维森特",
+      "away": "阿罗卡",
+      "single": false,
+      "grade": "B",
+      "goalLine": "-1",
+      "bestPick": {
+        "opt": "待开盘",
+        "sp": 0,
+        "prob": 0,
+        "ev": 0
+      },
+      "had": [],
+      "hhad": [],
+      "ttg": []
+    },
+    {
+      "id": "周一004",
+      "league": "葡超",
+      "time": "2026-12-29 04:45",
+      "home": "波尔图",
+      "away": "葡国民",
+      "single": false,
+      "grade": "B",
+      "goalLine": "-2",
+      "bestPick": {
+        "opt": "待开盘",
+        "sp": 0,
+        "prob": 0,
+        "ev": 0
+      },
+      "had": [],
+      "hhad": [],
+      "ttg": []
+    }
+  ]
+}
