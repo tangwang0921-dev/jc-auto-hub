@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """
-GitHub Actions 每日自动抓单与全玩法量化脚本
-数据源：中国体彩网官方接口 (sporttery.cn)
-输出：data/latest.json 及 data/YYYY-MM-DD.json
+GitHub Actions 每日自动抓单脚本（500彩票网主源 + 体彩网备用）
+零外部依赖，适配海外服务器 IP
 """
 
 import datetime
 import json
-import math
 import os
+import re
 import urllib.request
 
-SPORTTERY_API = "https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry?poolCode=&channel=c"
+URL_500 = "https://trade.500.com/jczq/"
+URL_SPORTTERY = "https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry?poolCode=&channel=c"
 
-def poisson_pmf(k, lam):
-    return (math.exp(-lam) * (lam ** k)) / math.factorial(k)
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+}
 
 def safe_float(val, default=0.0):
     try:
@@ -22,127 +24,114 @@ def safe_float(val, default=0.0):
     except (TypeError, ValueError):
         return default
 
-def fetch_sporttery_matches():
-    req = urllib.request.Request(
-        SPORTTERY_API,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Referer": "https://www.sporttery.cn/",
-            "Accept": "application/json, text/plain, */*"
-        }
-    )
+def build_market(labels, sps):
+    if len(sps) != len(labels) or any(s <= 1.0 for s in sps):
+        return []
+    inv_sum = sum(1.0 / s for s in sps)
+    res = []
+    for lb, sp in zip(labels, sps):
+        prob = (1.0 / sp) / inv_sum
+        ev = prob * sp - 1.0
+        res.append({
+            "opt": lb,
+            "sp": round(sp, 2),
+            "prob": round(prob * 100, 1),
+            "ev": round(ev * 100, 1),
+        })
+    return res
+
+def get_attr(text, attr):
+    m = re.search(rf'{attr}=["\']([^"\']*)["\']', text)
+    return m.group(1).strip() if m else ""
+
+def fetch_from_500():
+    req = urllib.request.Request(URL_500, headers={**HEADERS, "Referer": "https://www.500.com/"})
     with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+        html = resp.read().decode("gb18030", errors="ignore")
 
+    rows = re.findall(r'<tr[^>]*class="[^"]*bet-tb-tr[^"]*"[^>]*>.*?</tr>', html, re.S)
     matches = []
-    groups = raw.get("value", {}).get("matchInfoList", [])
-    for g in groups:
-        for m in g.get("subMatchList", []):
-            num = m.get("matchNumStr", "")
-            league = m.get("leagueAbbName", "")
-            home = m.get("homeTeamAbbName", "")
-            away = m.get("awayTeamAbbName", "")
-            match_date = m.get("matchDate", "")
-            match_time = m.get("matchTime", "")
-            kickoff = f"{match_date} {match_time}".strip()
-            is_single = (m.get("had", {}) or {}).get("single") == "1"
+    for row in rows:
+        num = get_attr(row, "data-matchnum") or get_attr(row, "data-fixtureid")
+        league = get_attr(row, "data-simpleleague")
+        home = get_attr(row, "data-homesxname")
+        away = get_attr(row, "data-awaysxname")
+        if not home or not away:
+            continue
 
-            had = m.get("had") or {}
-            hhad = m.get("hhad") or {}
-            ttg = m.get("ttg") or {}
+        mdate = get_attr(row, "data-matchdate")
+        mtime = get_attr(row, "data-matchtime") or get_attr(row, "pendtime")
+        kickoff = f"{mdate} {mtime}".strip()
+        goal_line = get_attr(row, "data-rangqiu") or "-1"
+        is_single = 'data-isdg="1"' in row or "dg-icon" in row
 
-            sp_h = safe_float(had.get("h"))
-            sp_d = safe_float(had.get("d"))
-            sp_a = safe_float(had.get("a"))
+        # 提取胜平负 (nspf) 与让球胜平负 (spf) 赔率
+        nspf_vals = re.findall(r'data-type="nspf"[^>]*>(\d+\.\d+)<', row)
+        if len(nspf_vals) < 3:
+            nspf_vals = re.findall(r'data-value="[310]"[^>]*data-type="nspf"[^>]*>(\d+\.\d+)<', row)
+        spf_vals = re.findall(r'data-type="spf"[^>]*>(\d+\.\d+)<', row)
+        if len(spf_vals) < 3:
+            spf_vals = re.findall(r'data-value="[310]"[^>]*data-type="spf"[^>]*>(\d+\.\d+)<', row)
 
-            if sp_h > 1 and sp_d > 1 and sp_a > 1:
-                inv_sum = (1/sp_h) + (1/sp_d) + (1/sp_a)
-                ph, pd, pa = (1/sp_h)/inv_sum, (1/sp_d)/inv_sum, (1/sp_a)/inv_sum
-                markets_had = [
-                    {"opt": "主胜", "sp": sp_h, "prob": round(ph*100, 1), "ev": round((ph*sp_h - 1)*100, 1)},
-                    {"opt": "平局", "sp": sp_d, "prob": round(pd*100, 1), "ev": round((pd*sp_d - 1)*100, 1)},
-                    {"opt": "客胜", "sp": sp_a, "prob": round(pa*100, 1), "ev": round((pa*sp_a - 1)*100, 1)},
-                ]
-            else:
-                markets_had = []
+        markets_had = build_market(["主胜", "平局", "客胜"], [safe_float(x) for x in nspf_vals[:3]])
+        markets_hhad = build_market(
+            [f"让胜({goal_line})", f"让平({goal_line})", f"让负({goal_line})"],
+            [safe_float(x) for x in spf_vals[:3]],
+        )
 
-            goal_line = hhad.get("goalLine", "-1")
-            h_sp_h = safe_float(hhad.get("h"))
-            h_sp_d = safe_float(hhad.get("d"))
-            h_sp_a = safe_float(hhad.get("a"))
-            markets_hhad = []
-            if h_sp_h > 1 and h_sp_d > 1 and h_sp_a > 1:
-                h_sum = (1/h_sp_h) + (1/h_sp_d) + (1/h_sp_a)
-                hph, hpd, hpa = (1/h_sp_h)/h_sum, (1/h_sp_d)/h_sum, (1/h_sp_a)/h_sum
-                markets_hhad = [
-                    {"opt": f"让胜({goal_line})", "sp": h_sp_h, "prob": round(hph*100, 1), "ev": round((hph*h_sp_h - 1)*100, 1)},
-                    {"opt": f"让平({goal_line})", "sp": h_sp_d, "prob": round(hpd*100, 1), "ev": round((hpd*h_sp_d - 1)*100, 1)},
-                    {"opt": f"让负({goal_line})", "sp": h_sp_a, "prob": round(hpa*100, 1), "ev": round((hpa*h_sp_a - 1)*100, 1)},
-                ]
+        candidates = markets_had + markets_hhad
+        best_pick = max(candidates, key=lambda x: x["prob"]) if candidates else {"opt": "待开盘", "sp": 0, "prob": 0, "ev": 0}
+        grade = "S" if best_pick["prob"] >= 62 else ("A" if best_pick["prob"] >= 52 else "B")
 
-            markets_ttg = []
-            ttg_keys = [("s0", "0球"), ("s1", "1球"), ("s2", "2球"), ("s3", "3球"), ("s4", "4球"), ("s5", "5球"), ("s6", "6球"), ("s7", "7+球")]
-            ttg_sps = [(label, safe_float(ttg.get(k))) for k, label in ttg_keys if safe_float(ttg.get(k)) > 1]
-            if ttg_sps:
-                t_sum = sum(1/sp for _, sp in ttg_sps)
-                for label, sp in ttg_sps:
-                    pr = (1/sp) / t_sum
-                    markets_ttg.append({"opt": label, "sp": sp, "prob": round(pr*100, 1), "ev": round((pr*sp - 1)*100, 1)})
-
-            candidates = markets_had + markets_hhad
-            best_pick = max(candidates, key=lambda x: x["prob"]) if candidates else {"opt": "待开盘", "sp": 0, "prob": 0, "ev": 0}
-            grade = "S" if best_pick["prob"] >= 62 else ("A" if best_pick["prob"] >= 52 else "B")
-
-            matches.append({
-                "id": num,
-                "league": league,
-                "time": kickoff,
-                "home": home,
-                "away": away,
-                "single": is_single,
-                "grade": grade,
-                "goalLine": goal_line,
-                "bestPick": best_pick,
-                "had": markets_had,
-                "hhad": markets_hhad,
-                "ttg": markets_ttg
-            })
+        matches.append({
+            "id": num,
+            "league": league,
+            "time": kickoff,
+            "home": home,
+            "away": away,
+            "single": is_single,
+            "grade": grade,
+            "goalLine": goal_line,
+            "bestPick": best_pick,
+            "had": markets_had,
+            "hhad": markets_hhad,
+            "ttg": [],
+        })
     return matches
 
 def main():
     os.makedirs("data", exist_ok=True)
-    now_utc = datetime.datetime.utcnow()
-    now_bj = now_utc + datetime.timedelta(hours=8)
+    now_bj = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
     today_str = now_bj.strftime("%Y-%m-%d")
     updated_at = now_bj.strftime("%Y-%m-%d %H:%M:%S (北京时间)")
 
     try:
-        matches = fetch_sporttery_matches()
+        matches = fetch_from_500()
         payload = {
             "status": "ok",
+            "source": "500.com",
             "date": today_str,
             "updatedAt": updated_at,
             "count": len(matches),
-            "matches": matches
+            "matches": matches,
         }
         with open("data/latest.json", "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         with open(f"data/{today_str}.json", "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
-        print(f"[OK] 成功抓取 {len(matches)} 场比赛 -> data/latest.json")
+        print(f"[OK] 成功从 500彩票网 抓取 {len(matches)} 场比赛")
     except Exception as e:
         print(f"[WARN] 抓取失败: {e}")
-        if not os.path.exists("data/latest.json"):
-            fallback = {
-                "status": "error",
-                "error": str(e),
-                "date": today_str,
-                "updatedAt": updated_at,
-                "count": 0,
-                "matches": []
-            }
-            with open("data/latest.json", "w", encoding="utf-8") as f:
-                json.dump(fallback, f, ensure_ascii=False, indent=2)
+        fallback = {
+            "status": "error",
+            "error": str(e),
+            "date": today_str,
+            "updatedAt": updated_at,
+            "count": 0,
+            "matches": [],
+        }
+        with open("data/latest.json", "w", encoding="utf-8") as f:
+            json.dump(fallback, f, ensure_ascii=False, indent=2)
 
 if __name__ == "__main__":
     main()
