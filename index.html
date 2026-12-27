@@ -3,81 +3,211 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>竞彩每日自动抓单看板 · Sporttery Auto Hub</title>
+  <title>竞彩全量分析 & 组合EV计算器 · Sporttery Hub Pro</title>
   <style>
     :root {
       --bg: #0b1120; --card: #111827; --card2: #1e293b; --border: #263248;
       --text: #f1f5f9; --muted: #94a3b8; --green: #10b981; --blue: #38bdf8;
-      --amber: #f59e0b; --red: #ef4444;
+      --amber: #f59e0b; --red: #ef4444; --purple: #a78bfa;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding-bottom: 90px; }
-    .header { position: sticky; top: 0; z-index: 20; background: rgba(11,17,32,.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; }
-    .title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
-    .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(16,185,129,.16); color: var(--green); border: 1px solid rgba(16,185,129,.35); }
-    .subbar { padding: 10px 14px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); background: #0f172a; }
-    .btn { background: var(--card2); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; }
-    .btn-primary { background: var(--green); color: #052e16; border: none; font-weight: 700; }
-    .container { max-width: 720px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding-bottom: 130px; }
+    .header { position: sticky; top: 0; z-index: 20; background: rgba(11,17,32,.95); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; }
+    .title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: rgba(16,185,129,.16); color: var(--green); border: 1px solid rgba(16,185,129,.35); }
+    .subbar { padding: 8px 14px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); background: #0f172a; }
+    .btn { background: var(--card2); color: var(--text); border: 1px solid var(--border); padding: 5px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+    .btn-green { background: var(--green); color: #052e16; border: none; font-weight: 700; }
+    .container { max-width: 760px; margin: 0 auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 12px; }
+
+    /* 多源站导航 */
+    .ext-box { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
+    .box-title { font-size: 12px; font-weight: 700; color: var(--blue); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+    .ext-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ext-a { text-decoration: none; font-size: 11px; color: var(--text); background: var(--card2); border: 1px solid var(--border); padding: 5px 8px; border-radius: 7px; display: inline-flex; align-items: center; gap: 4px; }
+    .ext-a.live { border-color: rgba(16,185,129,.5); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block; }
+
+    /* 总览表 */
+    .summary-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; min-width: 480px; }
+    th, td { padding: 7px 6px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; background: #0f172a; }
+    .ev-pos { color: var(--green); font-weight: 700; }
+    .ev-mid { color: var(--amber); }
+    .ev-neg { color: var(--red); }
+
+    /* 赛事卡片 */
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
-    .card-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
-    .teams { font-size: 15px; font-weight: 700; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
-    .grade { font-size: 11px; padding: 2px 6px; border-radius: 6px; font-weight: 700; }
+    .card-top { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+    .teams { font-size: 14px; font-weight: 700; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+    .grade { font-size: 10px; padding: 2px 6px; border-radius: 6px; font-weight: 700; }
     .grade-S { background: rgba(16,185,129,.2); color: var(--green); }
     .grade-A { background: rgba(56,189,248,.2); color: var(--blue); }
     .grade-B { background: rgba(245,158,11,.2); color: var(--amber); }
+    .grade-C { background: rgba(239,68,68,.2); color: var(--red); }
     .section-label { font-size: 11px; color: var(--muted); margin: 8px 0 5px; }
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-    .opt-btn { background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 4px; text-align: center; cursor: pointer; transition: .15s; }
+    .opt-btn { background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 4px; text-align: center; cursor: pointer; }
     .opt-btn.active { border-color: var(--green); background: rgba(16,185,129,.18); }
-    .opt-name { font-size: 12px; font-weight: 600; }
+    .opt-name { font-size: 11px; font-weight: 600; }
     .opt-sp { font-size: 13px; color: var(--blue); font-weight: 700; margin-top: 2px; }
-    .opt-prob { font-size: 10px; color: var(--muted); }
-    .parlay-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0f172a; border-top: 1px solid var(--border); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; z-index: 30; }
-    .empty { text-align: center; padding: 40px 16px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+    .opt-meta { font-size: 10px; color: var(--muted); }
+
+    /* 底部组合计算器 */
+    .parlay-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0f172a; border-top: 1px solid var(--green); z-index: 30; box-shadow: 0 -6px 20px rgba(0,0,0,.5); }
+    .parlay-head { padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+    .parlay-drawer { max-height: 45vh; overflow-y: auto; border-top: 1px solid var(--border); padding: 10px 14px; display: none; background: #0b1120; }
+    .parlay-drawer.open { display: block; }
+    .leg-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 12px; gap: 8px; }
+    .prob-input { width: 54px; background: var(--card2); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 2px 4px; font-size: 11px; text-align: center; }
+    .stake-row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 12px; }
+    .empty { text-align: center; padding: 36px 16px; color: var(--muted); font-size: 13px; }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="title">⚽ 竞彩全自动看板 <span class="badge">GitHub Actions</span></div>
-    <button class="btn" onclick="loadLatest()">🔄 刷新数据</button>
+    <div class="title">⚽ 竞彩全量 & 组合EV <span class="badge">Pro</span></div>
+    <button class="btn" onclick="loadLatest()">🔄 刷新</button>
   </div>
   <div class="subbar">
     <span id="metaInfo">正在加载最新赛单...</span>
     <span id="countInfo">0 场</span>
   </div>
-  <div class="container" id="matchList"></div>
 
-  <div class="parlay-bar">
-    <div>
-      <div style="font-size:13px;font-weight:700;" id="parlayTitle">未选比赛（点击任意赔率加入过关）</div>
-      <div style="font-size:11px;color:var(--muted);" id="parlayDetail">支持单关 / 2串1 / 3串1 混合过关</div>
+  <div class="container">
+    <!-- 1. 多源分析站聚合直达 -->
+    <div class="ext-box">
+      <div class="box-title">🌐 国内外多源情报 & 交叉验证</div>
+      <div class="ext-links" id="extLinks"></div>
     </div>
-    <button class="btn" onclick="clearParlay()">清空</button>
+
+    <!-- 2. 今日全量比赛胜率 / EV / 推荐度总览表 -->
+    <div class="ext-box">
+      <div class="box-title">
+        <span>📊 今日全量赛事汇总（点击「加入」直接组合）</span>
+      </div>
+      <div class="summary-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>场次 / 对阵</th>
+              <th>主推</th>
+              <th>SP</th>
+              <th>胜率</th>
+              <th>EV</th>
+              <th>推荐度</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="summaryBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3. 逐场全玩法卡片 -->
+    <div id="matchList"></div>
+  </div>
+
+  <!-- 4. 底部组合过关计算器（赔率 / 胜率 / EV） -->
+  <div class="parlay-bar">
+    <div class="parlay-head" onclick="toggleDrawer()">
+      <div>
+        <div style="font-size:13px;font-weight:700;" id="parlayTitle">未选比赛（点击任意赔率组合）</div>
+        <div style="font-size:11px;color:var(--muted);" id="parlaySub">支持二串一 / 三串一，实时算组合赔率、胜率与 EV ▲</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn" onclick="event.stopPropagation();toggleDrawer()">详情</button>
+        <button class="btn" onclick="event.stopPropagation();clearParlay()">清空</button>
+      </div>
+    </div>
+    <div class="parlay-drawer" id="parlayDrawer">
+      <div id="drawerLegs"></div>
+      <div class="stake-row">
+        <span>投入本金(元)：<input type="number" id="stakeInput" class="prob-input" value="100" min="2" step="10" oninput="updateParlayBar()" /></span>
+        <span id="expectedReturn" style="font-weight:700;color:var(--green);"></span>
+      </div>
+      <div style="font-size:10px;color:var(--muted);margin-top:6px;">
+        💡 提示：你可以直接修改每场右侧的「胜率%」（比如填入平博去水或 Forebet 胜率），下方组合胜率与组合 EV 会实时重算。
+      </div>
+    </div>
   </div>
 
   <script>
-    let selected = {};
+    let allMatches = [];
+    let selected = {}; // matchId -> { id, home, away, opt, sp, prob }
+
+    function evClass(ev) {
+      if (ev >= 0) return 'ev-pos';
+      if (ev >= -12) return 'ev-mid';
+      return 'ev-neg';
+    }
 
     async function loadLatest() {
       const listEl = document.getElementById('matchList');
       try {
         const res = await fetch('./data/latest.json?t=' + Date.now());
-        if (!res.ok) throw new Error('尚未生成 data/latest.json，请先在 GitHub Actions 手动运行一次抓单任务');
+        if (!res.ok) throw new Error('尚未生成 data/latest.json，请先在 Actions 运行一次抓单');
         const data = await res.json();
         document.getElementById('metaInfo').textContent = `更新: ${data.updatedAt || data.date}`;
         document.getElementById('countInfo').textContent = `共 ${data.count || 0} 场`;
 
+        renderExtLinks(data.date, data.extStatus);
+
         if (!data.matches || data.matches.length === 0) {
-          listEl.innerHTML = `<div class="empty">今日暂无在售竞彩赛事或抓取受限。<br>状态: ${data.status || 'unknown'} ${data.error || ''}</div>`;
+          allMatches = [];
+          document.getElementById('summaryBody').innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);">暂无比赛数据</td></tr>';
+          listEl.innerHTML = `<div class="empty">今日暂无在售竞彩赛事。<br>${data.error || ''}</div>`;
           return;
         }
-        renderMatches(data.matches);
+        allMatches = data.matches;
+        renderSummary(allMatches);
+        renderMatches(allMatches);
       } catch (err) {
         document.getElementById('metaInfo').textContent = '加载失败';
-        listEl.innerHTML = `<div class="empty">⚠️ ${err.message}<br>请确认已开启 GitHub Pages 并运行过 Actions 抓单。</div>`;
+        listEl.innerHTML = `<div class="empty">⚠️ ${err.message}</div>`;
       }
+    }
+
+    function renderExtLinks(dateStr, ext) {
+      const d = dateStr || new Date().toISOString().slice(0, 10);
+      const jcUrl = ext?.jcDailyReport?.url || 'https://chinjiaqing.github.io/jc-daily-report/';
+      const feUrl = ext?.footballEngine?.url || `https://wlrwx.github.io/football-engine/${d}.html`;
+      const links = [
+        { name: 'JC Daily Report', url: jcUrl, live: ext?.jcDailyReport?.alive },
+        { name: `Football Engine (${d.slice(5)})`, url: feUrl, live: ext?.footballEngine?.alive },
+        { name: 'OddsPortal (平博)', url: 'https://www.oddsportal.com/football/' },
+        { name: 'Forebet (数学预测)', url: 'https://www.forebet.com/en/football-predictions' },
+        { name: 'Understat (xG)', url: 'https://understat.com/' },
+        { name: 'Sofascore (伤停)', url: 'https://www.sofascore.com/' },
+        { name: 'ClubElo (战力)', url: 'http://clubelo.com/' },
+      ];
+      document.getElementById('extLinks').innerHTML = links.map(l => `
+        <a class="ext-a ${l.live ? 'live' : ''}" href="${l.url}" target="_blank" rel="noopener">
+          ${l.live ? '<span class="dot"></span>' : ''}${l.name} ↗
+        </a>
+      `).join('');
+    }
+
+    function renderSummary(matches) {
+      document.getElementById('summaryBody').innerHTML = matches.map(m => {
+        const bp = m.bestPick || { opt: '-', sp: 0, prob: 0, ev: 0 };
+        const isSel = selected[m.id] && selected[m.id].opt === bp.opt;
+        return `
+          <tr>
+            <td><strong>${m.id}</strong><br><span style="color:var(--muted)">${m.home} vs ${m.away}</span></td>
+            <td>${bp.opt}</td>
+            <td style="color:var(--blue);font-weight:700">${bp.sp ? bp.sp.toFixed(2) : '-'}</td>
+            <td>${bp.prob}%</td>
+            <td class="${evClass(bp.ev)}">${bp.ev > 0 ? '+' : ''}${bp.ev}%</td>
+            <td><span class="grade grade-${m.grade}">${m.grade}级</span></td>
+            <td>
+              ${bp.sp > 1 ? `<button class="btn ${isSel ? 'btn-green' : ''}" onclick="togglePick('${m.id}','${m.home}','${m.away}','${bp.opt}',${bp.sp},${bp.prob})">${isSel ? '已选' : '加入'}</button>` : '-'}
+            </td>
+          </tr>
+        `;
+      }).join('');
     }
 
     function renderMatches(matches) {
@@ -94,11 +224,11 @@
             </div>
             <div class="teams">
               <span>${m.home} vs ${m.away}</span>
-              <span class="grade grade-${m.grade}">${m.grade}级稳妥</span>
+              <span class="grade grade-${m.grade}">${m.recText || m.grade + '级'}</span>
             </div>
             ${hadHtml ? `<div class="section-label">胜平负</div><div class="grid">${hadHtml}</div>` : ''}
             ${hhadHtml ? `<div class="section-label">让球 (${m.goalLine})</div><div class="grid">${hhadHtml}</div>` : ''}
-            ${ttgHtml ? `<div class="section-label">总进球数</div><div class="grid-4">${ttgHtml}</div>` : ''}
+            ${ttgHtml ? `<div class="section-label">总进球数（泊松参考）</div><div class="grid-4">${ttgHtml}</div>` : ''}
           </div>
         `;
       }).join('');
@@ -110,7 +240,7 @@
         <div class="opt-btn ${isActive ? 'active' : ''}" onclick="togglePick('${m.id}','${m.home}','${m.away}','${o.opt}',${o.sp},${o.prob})">
           <div class="opt-name">${o.opt}</div>
           <div class="opt-sp">${o.sp.toFixed(2)}</div>
-          <div class="opt-prob">胜率 ${o.prob}%</div>
+          <div class="opt-meta">胜${o.prob}% · EV ${o.ev}%</div>
         </div>
       `;
     }
@@ -121,30 +251,62 @@
       } else {
         selected[id] = { id, home, away, opt, sp, prob };
       }
+      renderSummary(allMatches);
+      renderMatches(allMatches);
       updateParlayBar();
-      loadLatest();
+    }
+
+    function updateLegProb(id, val) {
+      const p = parseFloat(val);
+      if (!isNaN(p) && p > 0 && p <= 100 && selected[id]) {
+        selected[id].prob = p;
+        updateParlayBar();
+      }
     }
 
     function clearParlay() {
       selected = {};
+      renderSummary(allMatches);
+      renderMatches(allMatches);
       updateParlayBar();
-      loadLatest();
+    }
+
+    function toggleDrawer() {
+      document.getElementById('parlayDrawer').classList.toggle('open');
     }
 
     function updateParlayBar() {
       const legs = Object.values(selected);
       const titleEl = document.getElementById('parlayTitle');
-      const detailEl = document.getElementById('parlayDetail');
+      const subEl = document.getElementById('parlaySub');
+      const drawerLegs = document.getElementById('drawerLegs');
+      const expRet = document.getElementById('expectedReturn');
+      const stake = Math.max(2, parseFloat(document.getElementById('stakeInput')?.value) || 100);
+
       if (legs.length === 0) {
-        titleEl.textContent = '未选比赛（点击任意赔率加入过关）';
-        detailEl.textContent = '支持单关 / 2串1 / 3串1 混合过关';
+        titleEl.textContent = '未选比赛（点击任意赔率组合）';
+        subEl.textContent = '支持二串一 / 三串一，实时算组合赔率、胜率与 EV ▲';
+        drawerLegs.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:6px 0;">暂未选择比赛</div>';
+        expRet.textContent = '';
         return;
       }
+
       const totalSp = legs.reduce((acc, x) => acc * x.sp, 1);
-      const totalProb = legs.reduce((acc, x) => acc * (x.prob / 100), 1) * 100;
+      const totalProb = legs.reduce((acc, x) => acc * (x.prob / 100), 1);
+      const totalEv = (totalProb * totalSp - 1) * 100;
       const mode = legs.length === 1 ? '单关' : `${legs.length}串1`;
-      titleEl.textContent = `${mode} · 总赔率 ${totalSp.toFixed(2)} · 100元预计中 ${(totalSp * 100).toFixed(0)}元`;
-      detailEl.textContent = `联合估算胜率 ${totalProb.toFixed(1)}% | ` + legs.map(x => `${x.id}${x.opt}`).join(' × ');
+
+      titleEl.innerHTML = `${mode} · 赔率 <span style="color:var(--blue)">${totalSp.toFixed(2)}</span> · 胜率 <span style="color:var(--green)">${(totalProb * 100).toFixed(1)}%</span> · EV <span class="${evClass(totalEv)}">${totalEv > 0 ? '+' : ''}${totalEv.toFixed(1)}%</span>`;
+      subEl.textContent = `${stake}元预计中 ${(stake * totalSp).toFixed(0)}元 | 点击「详情」可校准单场胜率`;
+
+      drawerLegs.innerHTML = legs.map(x => `
+        <div class="leg-row">
+          <span><strong>${x.id}</strong> ${x.home}vs${x.away} · <span style="color:var(--blue)">${x.opt}(${x.sp.toFixed(2)})</span></span>
+          <span>胜率 <input type="number" class="prob-input" value="${x.prob}" step="0.5" oninput="updateLegProb('${x.id}', this.value)" />%</span>
+        </div>
+      `).join('');
+
+      expRet.textContent = `中奖 ${(stake * totalSp).toFixed(0)}元 (理论期望 ${totalEv >= 0 ? '+' : ''}${(stake * totalEv / 100).toFixed(1)}元)`;
     }
 
     loadLatest();
