@@ -182,3 +182,99 @@ def fetch_from_500():
         chunk = chunk[:15000]
         fid = get_attr(chunk, "data-fixtureid")
         num = get_attr(chunk, "data-matchnum") or fid
+        league = get_attr(chunk, "data-simpleleague")
+        home = get_attr(chunk, "data-homesxname")
+        away = get_attr(chunk, "data-awaysxname")
+        if not home or not away:
+            continue
+
+        mdate = get_attr(chunk, "data-matchdate")
+        mtime = get_attr(chunk, "data-matchtime") or get_attr(chunk, "pendtime")
+        kickoff = f"{mdate} {mtime}".strip()
+        goal_line = get_attr(chunk, "data-rangqiu") or "-1"
+        is_single = 'data-isdg="1"' in chunk or "dg-icon" in chunk
+
+        had_sps, hhad_sps = extract_odds_from_chunk(chunk)
+
+        # 限制前 25 场抓外盘欧赔，避免周末场次过多导致超时
+        ext_probs, ev_src = (None, "")
+        if len(had_sps) == 3 and idx < 25:
+            ext_probs, ev_src = fetch_external_probs(fid)
+            time.sleep(0.25)
+
+        markets_had = build_market(["主胜", "平局", "客胜"], had_sps, true_probs=ext_probs)
+        markets_hhad = build_market(
+            [f"让胜({goal_line})", f"让平({goal_line})", f"让负({goal_line})"],
+            hhad_sps,
+        )
+
+        markets_ttg = []
+        if len(markets_had) == 3:
+            markets_ttg = estimate_ttg_from_1x2(markets_had[0]["prob"] / 100.0, markets_had[2]["prob"] / 100.0)
+
+        candidates = markets_had + markets_hhad
+        best_pick = pick_best_option(candidates)
+        grade, rec_text = calc_recommendation(best_pick, ev_src or "Power去水")
+
+        matches.append({
+            "id": num,
+            "league": league,
+            "time": kickoff,
+            "home": home,
+            "away": away,
+            "single": is_single,
+            "grade": grade,
+            "recText": rec_text,
+            "goalLine": goal_line,
+            "bestPick": best_pick,
+            "had": markets_had,
+            "hhad": markets_hhad,
+            "ttg": markets_ttg,
+        })
+    return matches
+
+def main():
+    os.makedirs("data", exist_ok=True)
+    now_bj = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    today_str = now_bj.strftime("%Y-%m-%d")
+    updated_at = now_bj.strftime("%Y-%m-%d %H:%M:%S (北京时间)")
+
+    jc_report_url = "https://chinjiaqing.github.io/jc-daily-report/"
+    fe_url = f"https://wlrwx.github.io/football-engine/{today_str}.html"
+    ext_status = {
+        "jcDailyReport": {"url": jc_report_url, "alive": check_url_alive(jc_report_url)},
+        "footballEngine": {"url": fe_url, "alive": check_url_alive(fe_url)},
+    }
+
+    try:
+        matches = fetch_from_500()
+        payload = {
+            "status": "ok",
+            "source": "500.com + 外盘去水",
+            "date": today_str,
+            "updatedAt": updated_at,
+            "count": len(matches),
+            "extStatus": ext_status,
+            "matches": matches,
+        }
+        with open("data/latest.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        with open(f"data/{today_str}.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(f"[OK] 成功抓取 {len(matches)} 场比赛并完成真实 EV 计算")
+    except Exception as e:
+        print(f"[WARN] 抓取失败: {e}")
+        fallback = {
+            "status": "error",
+            "error": str(e),
+            "date": today_str,
+            "updatedAt": updated_at,
+            "count": 0,
+            "extStatus": ext_status,
+            "matches": [],
+        }
+        with open("data/latest.json", "w", encoding="utf-8") as f:
+            json.dump(fallback, f, ensure_ascii=False, indent=2)
+
+if __name__ == "__main__":
+    main()
