@@ -2,8 +2,8 @@ name: Daily Sporttery Auto Update
 
 on:
   schedule:
-    # 每天北京时间 10:00 和 16:00 自动抓取（对应 UTC 02:00 和 08:00）
-    - cron: '0 2,8 * * *'
+    - cron: '0,30 6-11 * * *'
+    - cron: '0 12 * * *'
   workflow_dispatch:
 
 permissions:
