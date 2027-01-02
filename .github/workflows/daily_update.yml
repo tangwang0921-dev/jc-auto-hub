@@ -1,33 +1,45 @@
-name: Daily Sporttery Auto Update
+name: Update Sporttery Odds & xG Every 30 Min
 
 on:
   schedule:
-    - cron: '0,30 6-11 * * *'
-    - cron: '0 12 * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: update-jc-daily
+  cancel-in-progress: true
+
 jobs:
-  update-data:
+  fetch-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
-      - name: Fetch Sporttery & Generate JSON
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch 500.com odds/Kelly + Understat xG
         run: python scripts/update_daily.py
 
-      - name: Commit and push updated data
+      - name: Commit & push updated JSON
         run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add data/
-          git diff --staged --quiet || git commit -m "chore: auto update daily sporttery data $(date +'%Y-%m-%d %H:%M')"
-          git push
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/daily.json data/latest.json
+          if git diff --staged --quiet; then
+            echo "No odds changes detected; skipping commit."
+          else
+            git commit -m "chore: sync 500 odds & xG ($(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M CST'))"
+            git push
+          fi
