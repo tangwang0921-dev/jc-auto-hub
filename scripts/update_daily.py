@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-jc-auto-hub v2 自动抓取脚本（半小时同步版）
+jc-auto-hub v2.1 自动抓取脚本（半小时同步 + 双源容错版）
 数据源（100% 免费公开）：
-  1. 500 彩票网竞彩足球实时固赔（https://trade.500.com/jczq/）
-  2. 500 彩票网免费欧赔与凯利指数页（https://odds.500.com/fenxi/ouzhi-{fid}.shtml）
-  3. Understat 五大联赛赛季 xG / xGA 攻防效率（https://understat.com/league/...）
-  4. 自动拼接 FotMob / Sofascore 赛前伤停与首发直达链接
-输出：data/daily.json 与 data/latest.json（与前端「竞彩免费量化中心」完全兼容）
+  1. 主源：中国体彩网官方 JSON 接口（webapi.sporttery.cn，海外机房直连最稳）
+  2. 备源：500 彩票网竞彩固赔（自动尝试 HTTP/HTTPS + 重试）
+  3. 500 网欧赔与凯利指数（有 fid 时抓取，超时自动跳过不中断）
+  4. Understat 五大联赛赛季 xG / xGA 攻防效率
+  5. 自动拼接 FotMob / Sofascore 赛前伤停与首发直达链接
+输出：data/daily.json 与 data/latest.json
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
+    "Accept": "application/json, text/html, */*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
@@ -52,9 +54,10 @@ CN_TO_UNDERSTAT: dict[str, str] = {
     "切尔西": "Chelsea", "曼联": "Manchester United", "热刺": "Tottenham",
     "纽卡斯尔": "Newcastle United", "纽卡": "Newcastle United", "维拉": "Aston Villa",
     "阿斯顿维拉": "Aston Villa", "布莱顿": "Brighton", "西汉姆": "West Ham",
-    "布伦特": "Brentford", "布伦特福德": "Brentford", "富勒姆": "Fulham",
-    "水晶宫": "Crystal Palace", "伯恩茅斯": "Bournemouth", "狼队": "Wolverhampton Wanderers",
-    "埃弗顿": "Everton", "诺丁汉": "Nottingham Forest", "森林": "Nottingham Forest",
+    "西汉姆联": "West Ham", "布伦特": "Brentford", "布伦特福德": "Brentford",
+    "富勒姆": "Fulham", "水晶宫": "Crystal Palace", "伯恩茅斯": "Bournemouth",
+    "狼队": "Wolverhampton Wanderers", "埃弗顿": "Everton",
+    "诺丁汉": "Nottingham Forest", "森林": "Nottingham Forest",
     "利兹联": "Leeds", "桑德兰": "Sunderland", "伯恩利": "Burnley",
     "伊普斯维奇": "Ipswich", "莱斯特": "Leicester", "南安普顿": "Southampton",
     # 西甲
@@ -106,14 +109,17 @@ def safe_float(val: Any) -> float | None:
         return None
 
 
+def clean_rank(val: Any) -> str:
+    m = re.search(r"\d+", str(val or ""))
+    return m.group(0) if m else "-"
+
+
 def power_devig(h: float, d: float, a: float) -> tuple[float, float, float]:
-    """Power-method devig to recover fair 3-way probabilities."""
     inv = [1.0 / h, 1.0 / d, 1.0 / a]
     lo, hi = 0.5, 2.0
     for _ in range(30):
         mid = (lo + hi) / 2.0
-        s = sum(p ** mid for p in inv)
-        if s > 1.0:
+        if sum(p ** mid for p in inv) > 1.0:
             lo = mid
         else:
             hi = mid
@@ -123,99 +129,171 @@ def power_devig(h: float, d: float, a: float) -> tuple[float, float, float]:
     return probs[0] / total, probs[1] / total, probs[2] / total
 
 
+def fetch_sporttery_api(session: requests.Session) -> list[dict[str, Any]]:
+    """主源：中国体彩网官方公开 JSON 接口。"""
+    url = "https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry?poolCode=&channel=c"
+    headers = {**HEADERS, "Referer": "https://www.sporttery.cn/"}
+    for attempt in range(2):
+        try:
+            resp = session.get(url, headers=headers, timeout=(10, 20))
+            if not resp.ok:
+                continue
+            data = resp.json()
+            groups = data.get("value", {}).get("matchInfoList", []) or []
+            matches: list[dict[str, Any]] = []
+            for grp in groups:
+                for m in grp.get("subMatchList", []) or []:
+                    had = m.get("had") or {}
+                    hhad = m.get("hhad") or {}
+                    h = safe_float(had.get("h"))
+                    d = safe_float(had.get("d"))
+                    a = safe_float(had.get("a"))
+                    rh = safe_float(hhad.get("h"))
+                    rd = safe_float(hhad.get("d"))
+                    ra = safe_float(hhad.get("a"))
+                    if not (h and d and a) and not (rh and rd and ra):
+                        continue
+
+                    try:
+                        rq = int(str(hhad.get("goalLine", "-1")).replace("+", ""))
+                    except ValueError:
+                        rq = -1
+
+                    m_date = str(m.get("matchDate", ""))[5:10]
+                    m_time = str(m.get("matchTime", ""))[:5]
+                    kickoff = f"{m_date} {m_time}".strip() or "待定"
+                    league = str(m.get("leagueAbbName") or m.get("leagueAllName") or "联赛").strip()
+                    single = str(had.get("single", "0")) == "1" or str(hhad.get("single", "0")) == "1"
+
+                    matches.append({
+                        "fid": "",
+                        "sportteryId": str(m.get("matchId", "")),
+                        "id": str(m.get("matchNumStr", "")).strip(),
+                        "league": league,
+                        "top5": league in TOP5_LEAGUES,
+                        "time": kickoff,
+                        "home": str(m.get("homeTeamAbbName") or m.get("homeTeamAllName") or "").strip(),
+                        "hRank": clean_rank(m.get("homeRanks") or m.get("homeTeamRank")),
+                        "away": str(m.get("awayTeamAbbName") or m.get("awayTeamAllName") or "").strip(),
+                        "aRank": clean_rank(m.get("awayRanks") or m.get("awayTeamRank")),
+                        "single": single,
+                        "rq": rq,
+                        "h": round(h, 2) if h else round((rh or 2.0) * 0.65, 2),
+                        "d": round(d, 2) if d else 3.50,
+                        "a": round(a, 2) if a else round((ra or 2.0) * 1.35, 2),
+                        "rh": round(rh, 2) if rh else round((h or 2.0) * 1.8, 2),
+                        "rd": round(rd, 2) if rd else 3.55,
+                        "ra": round(ra, 2) if ra else 2.05,
+                    })
+            if matches:
+                print(f"Fetched {len(matches)} matches from Sporttery official API.")
+                return matches
+        except Exception as exc:
+            print(f"Sporttery API attempt {attempt + 1} failed: {exc}")
+            time.sleep(1.5)
+    return []
+
+
 def fetch_500_jczq(session: requests.Session) -> list[dict[str, Any]]:
-    """抓取 500 彩票网当日在售竞彩足球固赔与让球盘口。"""
-    url = "https://trade.500.com/jczq/"
-    resp = session.get(url, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    resp.encoding = "gbk"
-    soup = BeautifulSoup(resp.text, "lxml")
+    """备源：500 彩票网竞彩足球页面（优先 HTTP 避免海外 SSL 握手超时）。"""
+    urls = ["http://trade.500.com/jczq/", "https://trade.500.com/jczq/"]
+    for url in urls:
+        try:
+            resp = session.get(url, headers=HEADERS, timeout=(10, 20))
+            if not resp.ok:
+                continue
+            resp.encoding = "gbk"
+            soup = BeautifulSoup(resp.text, "lxml")
 
-    matches: list[dict[str, Any]] = []
-    for tr in soup.select("tr.bet-tb-tr"):
-        fid = tr.get("fid") or tr.get("data-fixtureid") or ""
-        code_el = tr.select_one("td.td-no a") or tr.select_one("td.td-no")
-        match_id = code_el.get_text(strip=True) if code_el else ""
-        if not match_id:
-            continue
+            matches: list[dict[str, Any]] = []
+            for tr in soup.select("tr.bet-tb-tr"):
+                fid = tr.get("fid") or tr.get("data-fixtureid") or ""
+                code_el = tr.select_one("td.td-no a") or tr.select_one("td.td-no")
+                match_id = code_el.get_text(strip=True) if code_el else ""
+                if not match_id:
+                    continue
 
-        league_el = tr.select_one("td.td-evt a") or tr.select_one("td.td-evt")
-        league = league_el.get_text(strip=True) if league_el else "联赛"
+                league_el = tr.select_one("td.td-evt a") or tr.select_one("td.td-evt")
+                league = league_el.get_text(strip=True) if league_el else "联赛"
 
-        time_el = tr.select_one("td.td-endtime")
-        kickoff = time_el.get_text(strip=True) if time_el else "待定"
+                time_el = tr.select_one("td.td-endtime")
+                kickoff = time_el.get_text(strip=True) if time_el else "待定"
 
-        home_el = tr.select_one("td.td-team .team-l a") or tr.select_one("td.td-team .team-l")
-        away_el = tr.select_one("td.td-team .team-r a") or tr.select_one("td.td-team .team-r")
-        home_raw = home_el.get_text(strip=True) if home_el else ""
-        away_raw = away_el.get_text(strip=True) if away_el else ""
+                home_el = tr.select_one("td.td-team .team-l a") or tr.select_one("td.td-team .team-l")
+                away_el = tr.select_one("td.td-team .team-r a") or tr.select_one("td.td-team .team-r")
+                home_raw = home_el.get_text(strip=True) if home_el else ""
+                away_raw = away_el.get_text(strip=True) if away_el else ""
 
-        def split_rank(name_txt: str) -> tuple[str, str]:
-            m = re.search(r"\[(\d+)\]", name_txt)
-            rank = m.group(1) if m else "-"
-            clean = re.sub(r"\[\d+\]", "", name_txt).strip()
-            return clean, rank
+                def split_rank(name_txt: str) -> tuple[str, str]:
+                    m = re.search(r"\[(\d+)\]", name_txt)
+                    rank = m.group(1) if m else "-"
+                    clean = re.sub(r"\[\d+\]", "", name_txt).strip()
+                    return clean, rank
 
-        home, h_rank = split_rank(home_raw)
-        away, a_rank = split_rank(away_raw)
-        if not home or not away:
-            continue
+                home, h_rank = split_rank(home_raw)
+                away, a_rank = split_rank(away_raw)
+                if not home or not away:
+                    continue
 
-        bet_rows = tr.select("td.td-betbtn .betbtn-row")
-        h = d = a = rh = rd = ra = None
-        rq = -1
-        single = bool(tr.select_one(".ico-dg, .dg-icon") or "单" in tr.get_text())
-
-        if len(bet_rows) >= 1:
-            p0 = [safe_float(x.get_text(strip=True)) for x in bet_rows[0].select("p.betbtn")]
-            if len(p0) >= 3:
-                h, d, a = p0[0], p0[1], p0[2]
-        if len(bet_rows) >= 2:
-            p1 = [safe_float(x.get_text(strip=True)) for x in bet_rows[1].select("p.betbtn")]
-            if len(p1) >= 3:
-                rh, rd, ra = p1[0], p1[1], p1[2]
-
-        rq_els = tr.select("td.td-rang p")
-        if len(rq_els) >= 2:
-            rq_txt = rq_els[1].get_text(strip=True)
-            try:
-                rq = int(rq_txt.replace("+", ""))
-            except ValueError:
+                bet_rows = tr.select("td.td-betbtn .betbtn-row")
+                h = d = a = rh = rd = ra = None
                 rq = -1
+                single = bool(tr.select_one(".ico-dg, .dg-icon") or "单" in tr.get_text())
 
-        if not (h and d and a):
-            continue
+                if len(bet_rows) >= 1:
+                    p0 = [safe_float(x.get_text(strip=True)) for x in bet_rows[0].select("p.betbtn")]
+                    if len(p0) >= 3:
+                        h, d, a = p0[0], p0[1], p0[2]
+                if len(bet_rows) >= 2:
+                    p1 = [safe_float(x.get_text(strip=True)) for x in bet_rows[1].select("p.betbtn")]
+                    if len(p1) >= 3:
+                        rh, rd, ra = p1[0], p1[1], p1[2]
 
-        matches.append({
-            "fid": str(fid),
-            "id": match_id,
-            "league": league,
-            "top5": league in TOP5_LEAGUES,
-            "time": kickoff,
-            "home": home,
-            "hRank": h_rank,
-            "away": away,
-            "aRank": a_rank,
-            "single": single,
-            "rq": rq,
-            "h": round(h, 2),
-            "d": round(d, 2),
-            "a": round(a, 2),
-            "rh": round(rh, 2) if rh else round(h * 1.8, 2),
-            "rd": round(rd, 2) if rd else 3.55,
-            "ra": round(ra, 2) if ra else 2.05,
-        })
+                rq_els = tr.select("td.td-rang p")
+                if len(rq_els) >= 2:
+                    rq_txt = rq_els[1].get_text(strip=True)
+                    try:
+                        rq = int(rq_txt.replace("+", ""))
+                    except ValueError:
+                        rq = -1
 
-    return matches
+                if not (h and d and a):
+                    continue
+
+                matches.append({
+                    "fid": str(fid),
+                    "id": match_id,
+                    "league": league,
+                    "top5": league in TOP5_LEAGUES,
+                    "time": kickoff,
+                    "home": home,
+                    "hRank": h_rank,
+                    "away": away,
+                    "aRank": a_rank,
+                    "single": single,
+                    "rq": rq,
+                    "h": round(h, 2),
+                    "d": round(d, 2),
+                    "a": round(a, 2),
+                    "rh": round(rh, 2) if rh else round(h * 1.8, 2),
+                    "rd": round(rd, 2) if rd else 3.55,
+                    "ra": round(ra, 2) if ra else 2.05,
+                })
+            if matches:
+                print(f"Fetched {len(matches)} matches from {url}")
+                return matches
+        except Exception as exc:
+            print(f"500.com fetch failed ({url}): {exc}")
+    return []
 
 
 def fetch_500_ouzhi(session: requests.Session, fid: str) -> dict[str, Any]:
-    """抓取 500 网免费欧赔与凯利指数页，提取平博/均赔与凯利离散度。"""
+    """抓取 500 网免费欧赔与凯利指数页（可选增强，超时不报错）。"""
     if not fid:
         return {}
-    url = f"https://odds.500.com/fenxi/ouzhi-{fid}.shtml"
+    url = f"http://odds.500.com/fenxi/ouzhi-{fid}.shtml"
     try:
-        resp = session.get(url, headers=HEADERS, timeout=15)
+        resp = session.get(url, headers=HEADERS, timeout=(6, 10))
         if not resp.ok:
             return {"ouzhiUrl": url}
         resp.encoding = "gbk"
@@ -274,14 +352,14 @@ def fetch_500_ouzhi(session: requests.Session, fid: str) -> dict[str, Any]:
                 2,
             )
 
-        out: dict[str, Any] = {"ouzhiUrl": url}
+        out: dict[str, Any] = {"ouzhiUrl": f"https://odds.500.com/fenxi/ouzhi-{fid}.shtml"}
         if pin_odds:
             out["pinH"], out["pinD"], out["pinA"] = pin_odds
         if kelly_var is not None:
             out["kellyVar"] = kelly_var
         return out
     except Exception:
-        return {"ouzhiUrl": url}
+        return {"ouzhiUrl": f"https://odds.500.com/fenxi/ouzhi-{fid}.shtml"}
 
 
 def fetch_understat_xg(session: requests.Session) -> dict[str, dict[str, float]]:
@@ -293,7 +371,7 @@ def fetch_understat_xg(session: requests.Session) -> dict[str, dict[str, float]]
     for _, slug in UNDERSTAT_LEAGUES:
         url = f"https://understat.com/league/{slug}/{season}"
         try:
-            resp = session.get(url, headers=HEADERS, timeout=15)
+            resp = session.get(url, headers=HEADERS, timeout=(8, 12))
             if not resp.ok:
                 continue
             m = re.search(r"teamsData\s*=\s*JSON\.parse\('([^']+)'\)", resp.text)
@@ -312,8 +390,9 @@ def fetch_understat_xg(session: requests.Session) -> dict[str, dict[str, float]]
                 xg_map[title] = {"xg": round(avg_xg, 2), "xga": round(avg_xga, 2)}
         except Exception:
             continue
-        time.sleep(0.3)
+        time.sleep(0.2)
 
+    print(f"Fetched Understat xG for {len(xg_map)} teams.")
     return xg_map
 
 
@@ -332,16 +411,27 @@ def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
 
-    matches = fetch_500_jczq(session)
+    source_tag = "中国体彩网官方接口 + Understat (五大联赛xG)"
+    matches = fetch_sporttery_api(session)
     if not matches:
-        print("Warning: 0 matches fetched from 500.com; preserving existing data/daily.json.")
+        source_tag = "500.com (固赔+欧赔/凯利) + Understat (五大联赛xG)"
+        matches = fetch_500_jczq(session)
+
+    if not matches:
+        print("Warning: 0 matches fetched from all sources; ensuring latest.json exists.")
+        daily_path = DATA_DIR / "daily.json"
+        latest_path = DATA_DIR / "latest.json"
+        if daily_path.exists() and not latest_path.exists():
+            latest_path.write_text(daily_path.read_text(encoding="utf-8"), encoding="utf-8")
         return
 
     xg_map = fetch_understat_xg(session)
 
     for m in matches:
-        ouzhi = fetch_500_ouzhi(session, m.get("fid", ""))
-        m.update(ouzhi)
+        if m.get("fid"):
+            ouzhi = fetch_500_ouzhi(session, m["fid"])
+            m.update(ouzhi)
+            time.sleep(0.25)
 
         if m.get("pinH") and m.get("pinD") and m.get("pinA"):
             fh, fd, fa = power_devig(m["pinH"], m["pinD"], m["pinA"])
@@ -349,6 +439,11 @@ def main() -> None:
             m["evD"] = round((fd * m["d"] - 1.0) * 100.0, 2)
             m["evA"] = round((fa * m["a"] - 1.0) * 100.0, 2)
             m["evBest"] = max(m["evH"], m["evD"], m["evA"])
+        else:
+            fh, fd, fa = power_devig(m["h"], m["d"], m["a"])
+            m["fairH"] = round(fh * 100.0, 1)
+            m["fairD"] = round(fd * 100.0, 1)
+            m["fairA"] = round(fa * 100.0, 1)
 
         en_h, h_xg = lookup_team_xg(m["home"], xg_map)
         en_a, a_xg = lookup_team_xg(m["away"], xg_map)
@@ -362,11 +457,10 @@ def main() -> None:
         q_team = quote(en_h or m["home"])
         m["fotmobUrl"] = f"https://www.fotmob.com/search?q={q_team}"
         m["sofascoreUrl"] = f"https://www.sofascore.com/search?q={q_team}"
-        time.sleep(0.35)
 
     payload = {
         "updated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M CST"),
-        "source": "500.com (固赔+欧赔/凯利) + Understat (五大联赛xG)",
+        "source": source_tag,
         "count": len(matches),
         "matches": matches,
     }
