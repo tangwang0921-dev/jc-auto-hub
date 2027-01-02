@@ -1,379 +1,382 @@
 #!/usr/bin/env python3
 """
-Sporttery EV Hub v4 Pro (GitHub 自动版) - 后端抓单与多源量化脚本 v6
-功能：
-1. 抓取 500彩票网 竞彩胜平负 / 让球赔率
-2. 自动抓取 500网 欧赔页（优先平博 Pinnacle，其次百家欧赔均值）+ Power去水，计算真实胜率与真实 EV%
-3. 自动检测并尝试提取 Football Engine / JC Daily Report 当日状态
-4. 泊松模型补全 6 大玩法（胜平负、让球、大小球2.5、总进球、半全场、比分）
-5. 自动拼装【稳健2串1】【均衡3串1】【高价值单关】并算出组合赔率、组合胜率、组合EV
+jc-auto-hub v2 自动抓取脚本（半小时同步版）
+数据源（100% 免费公开）：
+  1. 500 彩票网竞彩足球实时固赔（https://trade.500.com/jczq/）
+  2. 500 彩票网免费欧赔与凯利指数页（https://odds.500.com/fenxi/ouzhi-{fid}.shtml）
+  3. Understat 五大联赛赛季 xG / xGA 攻防效率（https://understat.com/league/...）
+  4. 自动拼接 FotMob / Sofascore 赛前伤停与首发直达链接
+输出：data/daily.json 与 data/latest.json（与前端「竞彩免费量化中心」完全兼容）
 """
 
-import datetime
-import json
-import math
-import os
-import re
-import time
-import urllib.request
+from __future__ import annotations
 
-URL_500 = "https://trade.500.com/jczq/"
-URL_OUZHI = "https://odds.500.com/fenxi/ouzhi-{fid}.shtml"
+import json
+import re
+import statistics
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import requests
+from bs4 import BeautifulSoup
+
+CST = timezone(timedelta(hours=8))
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept-Language": "zh-CN,zh;q=0.9",
-    "Referer": "https://www.500.com/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
-def safe_float(val, default=0.0):
+TOP5_LEAGUES = {"英超", "西甲", "意甲", "德甲", "法甲"}
+
+UNDERSTAT_LEAGUES = [
+    ("英超", "EPL"),
+    ("西甲", "La_liga"),
+    ("意甲", "Serie_A"),
+    ("德甲", "Bundesliga"),
+    ("法甲", "Ligue_1"),
+]
+
+CN_TO_UNDERSTAT: dict[str, str] = {
+    # 英超
+    "阿森纳": "Arsenal", "曼城": "Manchester City", "利物浦": "Liverpool",
+    "切尔西": "Chelsea", "曼联": "Manchester United", "热刺": "Tottenham",
+    "纽卡斯尔": "Newcastle United", "纽卡": "Newcastle United", "维拉": "Aston Villa",
+    "阿斯顿维拉": "Aston Villa", "布莱顿": "Brighton", "西汉姆": "West Ham",
+    "布伦特": "Brentford", "布伦特福德": "Brentford", "富勒姆": "Fulham",
+    "水晶宫": "Crystal Palace", "伯恩茅斯": "Bournemouth", "狼队": "Wolverhampton Wanderers",
+    "埃弗顿": "Everton", "诺丁汉": "Nottingham Forest", "森林": "Nottingham Forest",
+    "利兹联": "Leeds", "桑德兰": "Sunderland", "伯恩利": "Burnley",
+    "伊普斯维奇": "Ipswich", "莱斯特": "Leicester", "南安普顿": "Southampton",
+    # 西甲
+    "皇马": "Real Madrid", "皇家马德里": "Real Madrid", "巴萨": "Barcelona",
+    "巴塞罗那": "Barcelona", "马竞": "Atletico Madrid", "马德里竞技": "Atletico Madrid",
+    "毕尔巴鄂": "Athletic Club", "毕巴": "Athletic Club", "皇家社会": "Real Sociedad",
+    "皇社": "Real Sociedad", "比利亚雷": "Villarreal", "黄潜": "Villarreal",
+    "贝蒂斯": "Real Betis", "塞维利亚": "Sevilla", "巴伦西亚": "Valencia",
+    "瓦伦西亚": "Valencia", "奥萨苏纳": "Osasuna", "塞尔塔": "Celta Vigo",
+    "赫罗纳": "Girona", "马洛卡": "Mallorca", "赫塔费": "Getafe",
+    "巴列卡诺": "Rayo Vallecano", "阿拉维斯": "Alaves", "西班牙人": "Espanyol",
+    "莱万特": "Levante", "拉斯帕尔": "Las Palmas", "莱加内斯": "Leganes",
+    "巴拉多利": "Real Valladolid", "埃尔切": "Elche",
+    # 意甲
+    "国米": "Inter", "国际米兰": "Inter", "AC米兰": "AC Milan", "米兰": "AC Milan",
+    "尤文": "Juventus", "尤文图斯": "Juventus", "那不勒斯": "Napoli",
+    "亚特兰大": "Atalanta", "拉齐奥": "Lazio", "罗马": "Roma",
+    "佛罗伦萨": "Fiorentina", "紫百合": "Fiorentina", "博洛尼亚": "Bologna",
+    "都灵": "Torino", "乌迪内斯": "Udinese", "热那亚": "Genoa",
+    "卡利亚里": "Cagliari", "蒙扎": "Monza", "恩波利": "Empoli",
+    "莱切": "Lecce", "维罗纳": "Verona", "帕尔马": "Parma Calcio 1913",
+    "科莫": "Como", "威尼斯": "Venezia", "弗洛西诺": "Frosinone",
+    "萨索洛": "Sassuolo",
+    # 德甲
+    "拜仁": "Bayern Munich", "多特": "Borussia Dortmund", "多特蒙德": "Borussia Dortmund",
+    "勒沃库森": "Bayer Leverkusen", "药厂": "Bayer Leverkusen", "莱比锡": "RasenBallsport Leipzig",
+    "斯图加特": "VfB Stuttgart", "法兰克福": "Eintracht Frankfurt", "弗赖堡": "Freiburg",
+    "门兴": "Borussia M.Gladbach", "沃尔夫斯": "Wolfsburg", "狼堡": "Wolfsburg",
+    "不来梅": "Werder Bremen", "奥格斯堡": "Augsburg", "美因茨": "Mainz 05",
+    "柏林联合": "Union Berlin", "霍芬海姆": "Hoffenheim", "海登海姆": "Heidenheim",
+    "圣保利": "St. Pauli", "波鸿": "Bochum", "基尔": "Holstein Kiel",
+    "科隆": "FC Cologne", "汉堡": "Hamburger SV",
+    # 法甲
+    "巴黎": "Paris Saint Germain", "大巴黎": "Paris Saint Germain", "摩纳哥": "Monaco",
+    "马赛": "Marseille", "里尔": "Lille", "里昂": "Lyon", "尼斯": "Nice",
+    "朗斯": "Lens", "雷恩": "Rennes", "布雷斯特": "Brest",
+    "斯特拉斯": "Strasbourg", "图卢兹": "Toulouse", "兰斯": "Reims",
+    "南特": "Nantes", "欧塞尔": "Auxerre", "昂热": "Angers",
+    "洛里昂": "Lorient", "特鲁瓦": "Troyes", "勒阿弗尔": "Le Havre",
+    "蒙彼利埃": "Montpellier", "圣埃蒂安": "Saint-Etienne", "梅斯": "Metz",
+}
+
+
+def safe_float(val: Any) -> float | None:
     try:
-        return float(val)
-    except (TypeError, ValueError):
-        return default
+        v = float(str(val).strip())
+        return v if v > 1.0 else None
+    except (ValueError, TypeError):
+        return None
 
-def poisson_pmf(k, lam):
-    return (math.exp(-lam) * (lam ** k)) / math.factorial(k)
 
-def check_url_alive(url):
-    try:
-        req = urllib.request.Request(url, headers=HEADERS, method="GET")
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
-
-def power_devig(odds):
-    """Power 幂次去水：求解 sum((1/o)^k) = 1，消除热门/冷门抽水偏差"""
-    if not odds or any(o <= 1.0 for o in odds):
-        return []
-    inv = [1.0 / o for o in odds]
-    if sum(inv) <= 1.0:
-        s = sum(inv)
-        return [x / s for x in inv]
-    lo, hi = 1.0, 3.5
-    for _ in range(32):
+def power_devig(h: float, d: float, a: float) -> tuple[float, float, float]:
+    """Power-method devig to recover fair 3-way probabilities."""
+    inv = [1.0 / h, 1.0 / d, 1.0 / a]
+    lo, hi = 0.5, 2.0
+    for _ in range(30):
         mid = (lo + hi) / 2.0
-        if sum(x ** mid for x in inv) > 1.0:
+        s = sum(p ** mid for p in inv)
+        if s > 1.0:
             lo = mid
         else:
             hi = mid
     k = (lo + hi) / 2.0
-    probs = [x ** k for x in inv]
-    s = sum(probs)
-    return [p / s for p in probs]
+    probs = [p ** k for p in inv]
+    total = sum(probs)
+    return probs[0] / total, probs[1] / total, probs[2] / total
 
-def fetch_external_probs(fid):
-    """抓取 500网 欧赔页，优先平博(Pinnacle)，其次百家欧赔均值"""
-    if not fid or not fid.isdigit():
-        return None, ""
-    url = URL_OUZHI.format(fid=fid)
-    try:
-        req = urllib.request.Request(url, headers={**HEADERS, "Referer": "https://odds.500.com/"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            html = resp.read().decode("gb18030", errors="ignore")
 
-        pin_match = re.search(
-            r'(?:Pinnacle|平博).*?<td[^>]*>(\d+\.\d{2})</td>\s*<td[^>]*>(\d+\.\d{2})</td>\s*<td[^>]*>(\d+\.\d{2})</td>',
-            html, re.S | re.I
-        )
-        if pin_match:
-            o = [safe_float(pin_match.group(i)) for i in (1, 2, 3)]
-            if all(x > 1.01 for x in o):
-                return power_devig(o), "平博去水"
+def fetch_500_jczq(session: requests.Session) -> list[dict[str, Any]]:
+    """抓取 500 彩票网当日在售竞彩足球固赔与让球盘口。"""
+    url = "https://trade.500.com/jczq/"
+    resp = session.get(url, headers=HEADERS, timeout=20)
+    resp.raise_for_status()
+    resp.encoding = "gbk"
+    soup = BeautifulSoup(resp.text, "lxml")
 
-        avg_match = re.search(
-            r'id="avwinlj2"[^>]*>(\d+\.\d{2})<.*?id="avdrawlj2"[^>]*>(\d+\.\d{2})<.*?id="avlostlj2"[^>]*>(\d+\.\d{2})<',
-            html, re.S
-        )
-        if avg_match:
-            o = [safe_float(avg_match.group(i)) for i in (1, 2, 3)]
-            if all(x > 1.01 for x in o):
-                return power_devig(o), "欧赔均值"
-    except Exception:
-        pass
-    return None, ""
+    matches: list[dict[str, Any]] = []
+    for tr in soup.select("tr.bet-tb-tr"):
+        fid = tr.get("fid") or tr.get("data-fixtureid") or ""
+        code_el = tr.select_one("td.td-no a") or tr.select_one("td.td-no")
+        match_id = code_el.get_text(strip=True) if code_el else ""
+        if not match_id:
+            continue
 
-def build_market(labels, sps, true_probs=None):
-    if len(sps) != len(labels) or any(s <= 1.0 for s in sps):
-        return []
-    probs = true_probs if (true_probs and len(true_probs) == len(sps)) else power_devig(sps)
-    res = []
-    for lb, sp, prob in zip(labels, sps, probs):
-        ev = prob * sp - 1.0
-        res.append({
-            "opt": lb,
-            "sp": round(sp, 2),
-            "prob": round(prob * 100, 1),
-            "ev": round(ev * 100, 1),
-        })
-    return res
+        league_el = tr.select_one("td.td-evt a") or tr.select_one("td.td-evt")
+        league = league_el.get_text(strip=True) if league_el else "联赛"
 
-def build_poisson_markets(ph, pa):
-    """基于真实胜率反推主客预期进球，补全大小球、总进球、半全场、比分"""
-    diff = ph - pa
-    lh = max(0.65, min(2.45, 1.38 + diff * 1.15))
-    la = max(0.55, min(2.25, 1.18 - diff * 1.05))
-    lam_total = lh + la
+        time_el = tr.select_one("td.td-endtime")
+        kickoff = time_el.get_text(strip=True) if time_el else "待定"
 
-    # 大小球 2.5
-    p_u25 = sum(poisson_pmf(g, lam_total) for g in range(3))
-    p_o25 = max(0.05, 1.0 - p_u25)
-    sp_o = round(max(1.30, (1.0 / p_o25) * 0.90), 2)
-    sp_u = round(max(1.30, (1.0 / p_u25) * 0.90), 2)
-    ou = [
-        {"opt": "大2.5球", "sp": sp_o, "prob": round(p_o25 * 100, 1), "ev": round((p_o25 * sp_o - 1) * 100, 1)},
-        {"opt": "小2.5球", "sp": sp_u, "prob": round(p_u25 * 100, 1), "ev": round((p_u25 * sp_u - 1) * 100, 1)},
-    ]
+        home_el = tr.select_one("td.td-team .team-l a") or tr.select_one("td.td-team .team-l")
+        away_el = tr.select_one("td.td-team .team-r a") or tr.select_one("td.td-team .team-r")
+        home_raw = home_el.get_text(strip=True) if home_el else ""
+        away_raw = away_el.get_text(strip=True) if away_el else ""
 
-    # 总进球数（0-7+ 及 2-3球区间）
-    ttg = []
-    p23 = poisson_pmf(2, lam_total) + poisson_pmf(3, lam_total)
-    sp23 = round(max(1.55, (1.0 / max(p23, 0.1)) * 0.91), 2)
-    ttg.append({"opt": "2-3球区间", "sp": sp23, "prob": round(p23 * 100, 1), "ev": round((p23 * sp23 - 1) * 100, 1)})
-    for g in range(6):
-        pr = poisson_pmf(g, lam_total)
-        sp_est = round(max(1.80, (1.0 / max(pr, 0.015)) * 0.88), 2)
-        ttg.append({"opt": f"{g}球", "sp": sp_est, "prob": round(pr * 100, 1), "ev": round((pr * sp_est - 1) * 100, 1)})
+        def split_rank(name_txt: str) -> tuple[str, str]:
+            m = re.search(r"\[(\d+)\]", name_txt)
+            rank = m.group(1) if m else "-"
+            clean = re.sub(r"\[\d+\]", "", name_txt).strip()
+            return clean, rank
 
-    # 半全场 Top 3
-    pd = max(0.15, 1.0 - ph - pa)
-    htft_raw = [
-        ("胜胜", ph * 0.62), ("平胜", ph * 0.34), ("平平", pd * 0.56),
-        ("平负", pa * 0.34), ("负负", pa * 0.62),
-    ]
-    htft_raw.sort(key=lambda x: x[1], reverse=True)
-    htft = []
-    for name, pr in htft_raw[:3]:
-        sp_est = round(max(1.85, (1.0 / max(pr, 0.05)) * 0.87), 2)
-        htft.append({"opt": name, "sp": sp_est, "prob": round(pr * 100, 1), "ev": round((pr * sp_est - 1) * 100, 1)})
-
-    # 精准比分 Top 4
-    scores = []
-    for i in range(4):
-        for j in range(4):
-            pr = poisson_pmf(i, lh) * poisson_pmf(j, la)
-            scores.append((f"{i}:{j}", pr))
-    scores.sort(key=lambda x: x[1], reverse=True)
-    crs = []
-    for sc, pr in scores[:4]:
-        sp_est = round(max(4.5, (1.0 / max(pr, 0.02)) * 0.85), 2)
-        crs.append({"opt": sc, "sp": sp_est, "prob": round(pr * 100, 1), "ev": round((pr * sp_est - 1) * 100, 1)})
-
-    return ou, ttg, htft, crs
-
-def get_attr(text, attr):
-    m = re.search(rf'{attr}=["\']([^"\']*)["\']', text)
-    return m.group(1).strip() if m else ""
-
-def extract_odds_from_chunk(chunk):
-    sps = [safe_float(x) for x in re.findall(r'data-sp=["\'](\d+\.\d+)["\']', chunk)]
-    sps = [x for x in sps if 1.01 <= x <= 50.0]
-    if len(sps) >= 6:
-        return sps[:3], sps[3:6]
-    if len(sps) >= 3:
-        return sps[:3], []
-    nums = [safe_float(x) for x in re.findall(r'>\s*(\d+\.\d{2})\s*<', chunk)]
-    nums = [x for x in nums if 1.01 <= x <= 35.0]
-    if len(nums) >= 6:
-        return nums[:3], nums[3:6]
-    if len(nums) >= 3:
-        return nums[:3], []
-    return [], []
-
-def pick_best_option(candidates):
-    if not candidates:
-        return {"opt": "待开盘", "sp": 0, "prob": 0, "ev": 0}
-    steady = [c for c in candidates if c["prob"] >= 45 and c["ev"] >= -11.5]
-    pool = steady if steady else candidates
-    return max(pool, key=lambda x: x["prob"] * 0.65 + (x["ev"] + 20.0) * 1.9)
-
-def calc_recommendation(best_pick, ev_src):
-    prob = best_pick.get("prob", 0)
-    ev = best_pick.get("ev", -15)
-    tag = f"·{ev_src}" if ev_src else ""
-    if prob >= 58 and ev >= -6:
-        return "S", f"★★★★★ 强烈推荐{tag}"
-    if prob >= 50 and ev >= -10:
-        return "A", f"★★★★☆ 稳健推荐{tag}"
-    if prob >= 42 and ev >= -13:
-        return "B", f"★★★☆☆ 谨慎参考{tag}"
-    return "C", f"★★☆☆☆ 防坑观望{tag}"
-
-def build_auto_combos(matches):
-    """自动拼装：稳健2串1、均衡3串1、高EV单关"""
-    valid = [m for m in matches if m.get("bestPick", {}).get("sp", 0) > 1.05]
-    if not valid:
-        return []
-
-    def make_combo(title, tag, desc, legs):
-        sp = 1.0
-        prob = 1.0
-        for lg in legs:
-            sp *= lg["sp"]
-            prob *= (lg["prob"] / 100.0)
-        ev = (prob * sp - 1.0) * 100.0
-        return {
-            "title": title,
-            "tag": tag,
-            "desc": desc,
-            "totalSp": round(sp, 2),
-            "totalProb": round(prob * 100.0, 1),
-            "totalEv": round(ev, 1),
-            "legs": legs,
-        }
-
-    # 按综合稳妥分排序（高胜率 + 低抽水）
-    steady_sorted = sorted(
-        valid,
-        key=lambda m: m["bestPick"]["prob"] * 0.7 + (m["bestPick"]["ev"] + 20) * 1.8,
-        reverse=True,
-    )
-
-    combos = []
-    if len(steady_sorted) >= 2:
-        legs2 = [{
-            "id": m["id"], "home": m["home"], "away": m["away"],
-            "opt": m["bestPick"]["opt"], "sp": m["bestPick"]["sp"], "prob": m["bestPick"]["prob"]
-        } for m in steady_sorted[:2]]
-        combos.append(make_combo("🔥 稳健 2 串 1", "高胜率首选", "筛选今日胜率与性价比综合最高的 2 场稳胆", legs2))
-
-    if len(steady_sorted) >= 3:
-        legs3 = [{
-            "id": m["id"], "home": m["home"], "away": m["away"],
-            "opt": m["bestPick"]["opt"], "sp": m["bestPick"]["sp"], "prob": m["bestPick"]["prob"]
-        } for m in steady_sorted[:3]]
-        combos.append(make_combo("⚡ 均衡 3 串 1", "以小博大", "覆盖今日前 3 场高评级赛事，兼顾胜率与回报", legs3))
-
-    # 全场寻找 EV 最高的单场价值选项（不限于主推）
-    all_opts = []
-    for m in valid:
-        for o in (m.get("had", []) + m.get("hhad", [])):
-            if o["prob"] >= 32:
-                all_opts.append((m, o))
-    if all_opts:
-        best_m, best_o = max(all_opts, key=lambda x: x[1]["ev"])
-        legs1 = [{
-            "id": best_m["id"], "home": best_m["home"], "away": best_m["away"],
-            "opt": best_o["opt"], "sp": best_o["sp"], "prob": best_o["prob"]
-        }]
-        combos.append(make_combo("💎 今日最高 EV 单关", "价值精选", "全天抽水最低/最具正期望潜力的单场博弈", legs1))
-
-    return combos
-
-def fetch_from_500():
-    req = urllib.request.Request(URL_500, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        html = resp.read().decode("gb18030", errors="ignore")
-
-    parts = re.split(r'(?=<tr[^>]*class="[^"]*bet-tb-tr)', html)
-    matches = []
-    for idx, chunk in enumerate(parts[1:]):
-        chunk = chunk[:15000]
-        fid = get_attr(chunk, "data-fixtureid")
-        num = get_attr(chunk, "data-matchnum") or fid
-        league = get_attr(chunk, "data-simpleleague")
-        home = get_attr(chunk, "data-homesxname")
-        away = get_attr(chunk, "data-awaysxname")
+        home, h_rank = split_rank(home_raw)
+        away, a_rank = split_rank(away_raw)
         if not home or not away:
             continue
 
-        mdate = get_attr(chunk, "data-matchdate")
-        mtime = get_attr(chunk, "data-matchtime") or get_attr(chunk, "pendtime")
-        kickoff = f"{mdate} {mtime}".strip()
-        goal_line = get_attr(chunk, "data-rangqiu") or "-1"
-        is_single = 'data-isdg="1"' in chunk or "dg-icon" in chunk
+        bet_rows = tr.select("td.td-betbtn .betbtn-row")
+        h = d = a = rh = rd = ra = None
+        rq = -1
+        single = bool(tr.select_one(".ico-dg, .dg-icon") or "单" in tr.get_text())
 
-        had_sps, hhad_sps = extract_odds_from_chunk(chunk)
+        if len(bet_rows) >= 1:
+            p0 = [safe_float(x.get_text(strip=True)) for x in bet_rows[0].select("p.betbtn")]
+            if len(p0) >= 3:
+                h, d, a = p0[0], p0[1], p0[2]
+        if len(bet_rows) >= 2:
+            p1 = [safe_float(x.get_text(strip=True)) for x in bet_rows[1].select("p.betbtn")]
+            if len(p1) >= 3:
+                rh, rd, ra = p1[0], p1[1], p1[2]
 
-        ext_probs, ev_src = (None, "")
-        if len(had_sps) == 3 and idx < 25:
-            ext_probs, ev_src = fetch_external_probs(fid)
-            time.sleep(0.2)
+        rq_els = tr.select("td.td-rang p")
+        if len(rq_els) >= 2:
+            rq_txt = rq_els[1].get_text(strip=True)
+            try:
+                rq = int(rq_txt.replace("+", ""))
+            except ValueError:
+                rq = -1
 
-        markets_had = build_market(["主胜", "平局", "客胜"], had_sps, true_probs=ext_probs)
-        markets_hhad = build_market(
-            [f"让胜({goal_line})", f"让平({goal_line})", f"让负({goal_line})"],
-            hhad_sps,
-        )
-
-        ou, ttg, htft, crs = ([], [], [], [])
-        if len(markets_had) == 3:
-            ou, ttg, htft, crs = build_poisson_markets(
-                markets_had[0]["prob"] / 100.0,
-                markets_had[2]["prob"] / 100.0,
-            )
-
-        candidates = markets_had + markets_hhad
-        best_pick = pick_best_option(candidates)
-        grade, rec_text = calc_recommendation(best_pick, ev_src or "Power去水")
+        if not (h and d and a):
+            continue
 
         matches.append({
-            "id": num,
+            "fid": str(fid),
+            "id": match_id,
             "league": league,
+            "top5": league in TOP5_LEAGUES,
             "time": kickoff,
             "home": home,
+            "hRank": h_rank,
             "away": away,
-            "single": is_single,
-            "grade": grade,
-            "recText": rec_text,
-            "evSource": ev_src or "Power去水",
-            "goalLine": goal_line,
-            "bestPick": best_pick,
-            "had": markets_had,
-            "hhad": markets_hhad,
-            "ou": ou,
-            "ttg": ttg,
-            "htft": htft,
-            "crs": crs,
+            "aRank": a_rank,
+            "single": single,
+            "rq": rq,
+            "h": round(h, 2),
+            "d": round(d, 2),
+            "a": round(a, 2),
+            "rh": round(rh, 2) if rh else round(h * 1.8, 2),
+            "rd": round(rd, 2) if rd else 3.55,
+            "ra": round(ra, 2) if ra else 2.05,
         })
+
     return matches
 
-def main():
-    os.makedirs("data", exist_ok=True)
-    now_bj = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
-    today_str = now_bj.strftime("%Y-%m-%d")
-    updated_at = now_bj.strftime("%Y-%m-%d %H:%M:%S (北京时间)")
 
-    jc_report_url = "https://chinjiaqing.github.io/jc-daily-report/"
-    fe_url = f"https://wlrwx.github.io/football-engine/{today_str}.html"
-    ext_status = {
-        "jcDailyReport": {"url": jc_report_url, "alive": check_url_alive(jc_report_url)},
-        "footballEngine": {"url": fe_url, "alive": check_url_alive(fe_url)},
+def fetch_500_ouzhi(session: requests.Session, fid: str) -> dict[str, Any]:
+    """抓取 500 网免费欧赔与凯利指数页，提取平博/均赔与凯利离散度。"""
+    if not fid:
+        return {}
+    url = f"https://odds.500.com/fenxi/ouzhi-{fid}.shtml"
+    try:
+        resp = session.get(url, headers=HEADERS, timeout=15)
+        if not resp.ok:
+            return {"ouzhiUrl": url}
+        resp.encoding = "gbk"
+        soup = BeautifulSoup(resp.text, "lxml")
+
+        pin_odds: tuple[float, float, float] | None = None
+        all_h: list[float] = []
+        all_d: list[float] = []
+        all_a: list[float] = []
+        kelly_h: list[float] = []
+        kelly_d: list[float] = []
+        kelly_a: list[float] = []
+
+        for tr in soup.select("tr[ttl='zy']"):
+            company = tr.get_text(" ", strip=True)
+            tds = tr.select("td")
+            if len(tds) < 6:
+                continue
+            nums = [safe_float(x) for x in re.findall(r"\d+\.\d{2}", tds[2].get_text(" ", strip=True))]
+            if len(nums) >= 6:
+                oh, od, oa = nums[3], nums[4], nums[5]
+            elif len(nums) >= 3:
+                oh, od, oa = nums[0], nums[1], nums[2]
+            else:
+                continue
+            if not (oh and od and oa):
+                continue
+
+            all_h.append(oh)
+            all_d.append(od)
+            all_a.append(oa)
+            if "平博" in company or "Pinnacle" in company:
+                pin_odds = (oh, od, oa)
+
+            k_nums = [float(x) for x in re.findall(r"0\.\d{2}|1\.\d{2}", tds[5].get_text(" ", strip=True))]
+            if len(k_nums) >= 6:
+                kelly_h.append(k_nums[3])
+                kelly_d.append(k_nums[4])
+                kelly_a.append(k_nums[5])
+            elif len(k_nums) >= 3:
+                kelly_h.append(k_nums[0])
+                kelly_d.append(k_nums[1])
+                kelly_a.append(k_nums[2])
+
+        if not pin_odds and all_h:
+            pin_odds = (
+                round(statistics.mean(all_h[:12]), 2),
+                round(statistics.mean(all_d[:12]), 2),
+                round(statistics.mean(all_a[:12]), 2),
+            )
+
+        kelly_var = None
+        if len(kelly_h) >= 4:
+            kelly_var = round(
+                (statistics.pstdev(kelly_h[:15]) + statistics.pstdev(kelly_d[:15]) + statistics.pstdev(kelly_a[:15])) / 3.0 * 100.0,
+                2,
+            )
+
+        out: dict[str, Any] = {"ouzhiUrl": url}
+        if pin_odds:
+            out["pinH"], out["pinD"], out["pinA"] = pin_odds
+        if kelly_var is not None:
+            out["kellyVar"] = kelly_var
+        return out
+    except Exception:
+        return {"ouzhiUrl": url}
+
+
+def fetch_understat_xg(session: requests.Session) -> dict[str, dict[str, float]]:
+    """抓取 Understat 五大联赛赛季场均 xG / xGA。"""
+    now = datetime.now(CST)
+    season = now.year - 1 if now.month < 8 else now.year
+    xg_map: dict[str, dict[str, float]] = {}
+
+    for _, slug in UNDERSTAT_LEAGUES:
+        url = f"https://understat.com/league/{slug}/{season}"
+        try:
+            resp = session.get(url, headers=HEADERS, timeout=15)
+            if not resp.ok:
+                continue
+            m = re.search(r"teamsData\s*=\s*JSON\.parse\('([^']+)'\)", resp.text)
+            if not m:
+                continue
+            raw_json = bytes(m.group(1), "utf-8").decode("unicode_escape")
+            teams_data = json.loads(raw_json)
+            for team in teams_data.values():
+                title = team.get("title", "")
+                history = team.get("history", [])
+                if not title or not history:
+                    continue
+                n = len(history)
+                avg_xg = sum(float(g.get("xG", 0.0)) for g in history) / n
+                avg_xga = sum(float(g.get("xGA", 0.0)) for g in history) / n
+                xg_map[title] = {"xg": round(avg_xg, 2), "xga": round(avg_xga, 2)}
+        except Exception:
+            continue
+        time.sleep(0.3)
+
+    return xg_map
+
+
+def lookup_team_xg(cn_name: str, xg_map: dict[str, dict[str, float]]) -> tuple[str | None, dict[str, float] | None]:
+    en = CN_TO_UNDERSTAT.get(cn_name)
+    if en and en in xg_map:
+        return en, xg_map[en]
+    for k, v in CN_TO_UNDERSTAT.items():
+        if k in cn_name or cn_name in k:
+            if v in xg_map:
+                return v, xg_map[v]
+    return en, None
+
+
+def main() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    session = requests.Session()
+
+    matches = fetch_500_jczq(session)
+    if not matches:
+        print("Warning: 0 matches fetched from 500.com; preserving existing data/daily.json.")
+        return
+
+    xg_map = fetch_understat_xg(session)
+
+    for m in matches:
+        ouzhi = fetch_500_ouzhi(session, m.get("fid", ""))
+        m.update(ouzhi)
+
+        if m.get("pinH") and m.get("pinD") and m.get("pinA"):
+            fh, fd, fa = power_devig(m["pinH"], m["pinD"], m["pinA"])
+            m["evH"] = round((fh * m["h"] - 1.0) * 100.0, 2)
+            m["evD"] = round((fd * m["d"] - 1.0) * 100.0, 2)
+            m["evA"] = round((fa * m["a"] - 1.0) * 100.0, 2)
+            m["evBest"] = max(m["evH"], m["evD"], m["evA"])
+
+        en_h, h_xg = lookup_team_xg(m["home"], xg_map)
+        en_a, a_xg = lookup_team_xg(m["away"], xg_map)
+        if h_xg:
+            m["homeXg"] = h_xg["xg"]
+            m["homeXga"] = h_xg["xga"]
+        if a_xg:
+            m["awayXg"] = a_xg["xg"]
+            m["awayXga"] = a_xg["xga"]
+
+        q_team = quote(en_h or m["home"])
+        m["fotmobUrl"] = f"https://www.fotmob.com/search?q={q_team}"
+        m["sofascoreUrl"] = f"https://www.sofascore.com/search?q={q_team}"
+        time.sleep(0.35)
+
+    payload = {
+        "updated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M CST"),
+        "source": "500.com (固赔+欧赔/凯利) + Understat (五大联赛xG)",
+        "count": len(matches),
+        "matches": matches,
     }
 
-    try:
-        matches = fetch_from_500()
-        combos = build_auto_combos(matches)
-        payload = {
-            "status": "ok",
-            "source": "500.com + 外盘去水 + 泊松全玩法",
-            "date": today_str,
-            "updatedAt": updated_at,
-            "count": len(matches),
-            "extStatus": ext_status,
-            "combos": combos,
-            "matches": matches,
-        }
-        with open("data/latest.json", "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        with open(f"data/{today_str}.json", "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        print(f"[OK] 成功抓取 {len(matches)} 场比赛，生成 {len(combos)} 套推荐组合")
-    except Exception as e:
-        print(f"[WARN] 抓取失败: {e}")
-        fallback = {
-            "status": "error",
-            "error": str(e),
-            "date": today_str,
-            "updatedAt": updated_at,
-            "count": 0,
-            "extStatus": ext_status,
-            "combos": [],
-            "matches": [],
-        }
-        with open("data/latest.json", "w", encoding="utf-8") as f:
-            json.dump(fallback, f, ensure_ascii=False, indent=2)
+    for fname in ("daily.json", "latest.json"):
+        out_path = DATA_DIR / fname
+        out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"Successfully updated {len(matches)} matches at {payload['updated_at']}")
+
 
 if __name__ == "__main__":
     main()
