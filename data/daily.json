@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-02 20:35 CST",
+  "updated_at": "2027-01-02 20:55 CST",
   "source": "500.com (固赔+欧赔/凯利) + Understat (五大联赛xG)",
   "count": 42,
   "matches": [
@@ -218,9 +218,9 @@
       "h": 1.71,
       "d": 3.3,
       "a": 3.97,
-      "rh": 3.35,
+      "rh": 3.48,
       "rd": 3.3,
-      "ra": 1.86,
+      "ra": 1.82,
       "ouzhiUrl": "https://odds.500.com/fenxi/ouzhi-1420636.shtml",
       "fairH": 54.0,
       "fairD": 25.4,
